@@ -64,6 +64,15 @@
   .sig-borrar{font-size:12px;color:#999;text-decoration:underline;cursor:pointer}
   .chk{display:flex;gap:9px;align-items:flex-start;font-size:13px;color:#444;line-height:1.45;margin-top:4px}
   .chk input{margin-top:3px;width:18px;height:18px;flex:none}
+
+  .fc-linea{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .fc-btn{background:#fff;color:#2f7a3c;border:1px solid #2f7a3c;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:600;cursor:pointer;font-family:inherit;white-space:nowrap}
+  .fc-btn:disabled{opacity:.6}
+  .fc-card{padding:6px 16px}
+  .fc-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #eee}
+  .fc-row:last-child{border-bottom:none}
+  .fc-nc{padding-left:14px;border-left:3px solid #e0982f;margin-left:2px}
+  .fc-nc .item-name{color:#b3760c}
 </style>
 </head>
 <body>
@@ -289,12 +298,14 @@ function toggleDetalle(token){
   if(el) el.style.display = (el.style.display==='none' ? 'block' : 'none');
 }
 
-var sessionPagares = [], sessionRazon = '';
+var sessionPagares = [], sessionRazon = '', sessionFacturas = [];
 
 async function entrarPortal(res){
   sessionRazon = res.razon_social;
   try{ sessionPagares = await sbRpc('cliente_pagares', {p_ruc: sessionRuc, p_password: sessionPass}) || []; }
   catch(e){ sessionPagares = []; }   // si todavía no existen los pagarés, el portal funciona como antes
+  try{ sessionFacturas = await sbRpc('cliente_facturas', {p_ruc: sessionRuc, p_password: sessionPass}) || []; }
+  catch(e){ sessionFacturas = []; }
   renderPedidos(res.razon_social, res.pedidos);
 }
 async function refrescarPortal(){
@@ -314,6 +325,7 @@ function pagareCardHtml(p, opts){
     +'<div class="fecha">Fc '+(p.facturas||[]).join(' / ')+' &middot; '+fmtDia(p.fecha_emision)+'</div></div>'+chip+'</div>'
     +'<div id="detalle-'+p.token+'" style="display:'+(firmado&&!opts.highlight?'none':'block')+'">'
     + items
+    + facturasDePagare(p)
     +'<div class="total-row"><span>Total</span><span>'+fmtMoney(p.monto)+'</span></div>'
     +'<div class="pg-mini"><span>'+(firmado?'Firmado '+fmtFecha(p.firmado_en):'Pagaré a la orden')+'</span><span>Vence <b>'+fmtDia(p.vencimiento)+'</b></span></div>'
     +(firmado
@@ -350,12 +362,59 @@ function renderPedidos(razonSocial, pedidos){
     html += '<div class="section-title">Pedidos aprobados</div>';
     aprobados.forEach(function(p){ html += pedidoCardHtml(p, {highlight: hl===p.token}); });
   }
+  html += facturasSeccionHtml();
   html += '<div class="logout" onclick="cerrarSesion()">Salir</div>';
   document.getElementById('content').innerHTML = html;
   if(hl){
     var el = document.getElementById('pedido-'+hl);
     if(el) setTimeout(function(){ el.scrollIntoView({behavior:'smooth', block:'center'}); }, 200);
   }
+}
+
+
+/* ---------- Facturas PDF ---------- */
+function fcBtn(f, texto){
+  return '<button class="fc-btn" onclick="event.stopPropagation();descargarFactura(\''+f.id+'\',this)">&#11015; '+texto+'</button>';
+}
+function ncDe(numeroFc){ return sessionFacturas.filter(function(x){ return x.tipo==='NC' && x.factura_ref===numeroFc; }); }
+function facturasDePagare(p){
+  var fs = (p.facturas||[]).map(function(n){ return sessionFacturas.filter(function(x){ return x.tipo==='FC' && x.numero===n; })[0]; }).filter(Boolean);
+  if(!fs.length) return '';
+  return '<div class="fc-linea">'+fs.map(function(f){ return fcBtn(f, 'Factura '+f.numero); }).join('')+'</div>';
+}
+function facturasSeccionHtml(){
+  if(!sessionFacturas.length) return '';
+  var fcs = sessionFacturas.filter(function(x){ return x.tipo==='FC'; });
+  var numsFc = {}; fcs.forEach(function(f){ numsFc[f.numero]=1; });
+  var sueltas = sessionFacturas.filter(function(x){ return x.tipo==='NC' && !numsFc[x.factura_ref]; });
+  var h = '<div class="section-title">Mis facturas &middot; campa&ntilde;a 26-27</div><div class="pedido-card fc-card">';
+  fcs.forEach(function(f){
+    h += '<div class="fc-row"><div><div class="item-name">Factura '+f.numero+'</div><div class="item-sub">'+fmtDia(f.fecha)+(f.monto!=null?' &middot; '+fmtMoney(f.monto):'')+'</div></div>'+fcBtn(f,'PDF')+'</div>';
+    ncDe(f.numero).forEach(function(n){
+      h += '<div class="fc-row fc-nc"><div><div class="item-name">Nota de cr&eacute;dito '+n.numero+'</div><div class="item-sub">'+fmtDia(n.fecha)+(n.monto!=null?' &middot; '+fmtMoney(-Math.abs(n.monto)):'')+'</div></div>'+fcBtn(n,'PDF')+'</div>';
+    });
+  });
+  sueltas.forEach(function(n){
+    h += '<div class="fc-row fc-nc"><div><div class="item-name">Nota de cr&eacute;dito '+n.numero+'</div><div class="item-sub">'+fmtDia(n.fecha)+(n.monto!=null?' &middot; '+fmtMoney(-Math.abs(n.monto)):'')+'</div></div>'+fcBtn(n,'PDF')+'</div>';
+  });
+  return h + '</div>';
+}
+async function descargarFactura(id, btn){
+  var txt = btn ? btn.innerHTML : '';
+  if(btn){ btn.disabled = true; btn.textContent = 'Bajando...'; }
+  try{
+    var r = await sbRpc('cliente_factura_pdf', {p_ruc: sessionRuc, p_password: sessionPass, p_id: id});
+    var bin = atob(r.pdf_b64), arr = new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++) arr[i] = bin.charCodeAt(i);
+    var blob = new Blob([arr], {type:'application/pdf'}), file = null;
+    try{ file = new File([blob], r.archivo, {type:'application/pdf'}); }catch(e){}
+    if(file && navigator.canShare && navigator.canShare({files:[file]}) && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)){
+      try{ await navigator.share({files:[file], title:r.archivo}); return; }catch(e){ if(e && e.name==='AbortError') return; }
+    }
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = r.archivo; document.body.appendChild(a); a.click();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  }catch(e){ alert('No se pudo descargar la factura: '+e.message); }
+  finally{ if(btn){ btn.disabled = false; btn.innerHTML = txt; } }
 }
 
 /* ---------- Firma del pagaré ---------- */
