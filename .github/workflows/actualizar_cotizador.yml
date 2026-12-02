@@ -73,6 +73,7 @@ jobs:
           ONEDRIVE_VENTAS_2627: ${{ secrets.ONEDRIVE_VENTAS_2627 }}
           ONEDRIVE_COMPRAS_2627: ${{ secrets.ONEDRIVE_COMPRAS_2627 }}
           ONEDRIVE_COTIZADOR_2627: ${{ secrets.ONEDRIVE_COTIZADOR_2627 }}
+          ONEDRIVE_FACTURACION: ${{ secrets.ONEDRIVE_FACTURACION }}
           CLAVE_DATOS: ${{ secrets.CLAVE_DATOS }}
 
       - name: Subir index.html actualizado

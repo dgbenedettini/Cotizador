@@ -371,10 +371,13 @@ def build_app_data(df_v, df_c, wb_v, descripciones, cotizador_prods):
             'volumen':   float(row['VOLUMEN'])     if pd.notna(row['VOLUMEN'])       else None,
             'precio':    float(row['PRECIO'])      if pd.notna(row['PRECIO'])        else None,
             'costo':     float(row['COSTO_POND'])  if pd.notna(row['COSTO_POND'])    else None,
-            'mb_pct':    row['MB_PCT'],
+            'mb_pct':    None if pd.isna(row['MB_PCT']) else row['MB_PCT'],
             'condicion': str(row['CONDICION'])     if pd.notna(row['CONDICION'])     else '',
             'total':     float(row['TOTAL C/IVA']) if pd.notna(row['TOTAL C/IVA'])   else None,
-            'estado':    str(row['ESTADO']).strip().upper() if 'ESTADO' in row.index and pd.notna(row['ESTADO']) else ''
+            'estado':    str(row['ESTADO']).strip().upper() if 'ESTADO' in row.index and pd.notna(row['ESTADO']) else '',
+            'factura':   _txt(row.get('FACTURA N°')),
+            'vto':       _fecha_ddmm(row.get('VTO CLIENTE')),
+            'fecha_fact': _fecha_ddmm(row.get('FECHA FACT'))
         })
 
     return {
@@ -384,6 +387,49 @@ def build_app_data(df_v, df_c, wb_v, descripciones, cotizador_prods):
         'movimientos': movimientos,
         'pendientes': pendientes
     }
+
+def _txt(x):
+    """Texto limpio ('' si está vacío o es '-')."""
+    if x is None or (isinstance(x, float) and pd.isna(x)):
+        return ''
+    s = str(x).strip()
+    return '' if s in ('-', 'nan', 'NaT') else s
+
+
+def _fecha_ddmm(x):
+    """Fecha como dd/mm/aaaa ('' si no hay)."""
+    try:
+        if x is None or pd.isna(x):
+            return ''
+        if hasattr(x, 'strftime'):
+            return x.strftime('%d/%m/%Y')
+        return str(x).strip()
+    except Exception:
+        return ''
+
+
+def load_rucs():
+    """Razón social -> RUC, de la lista EMPRESA / RUC de la hoja CONFIG de FACTURACION HISTORICA (OneDrive)."""
+    url = os.environ.get('ONEDRIVE_FACTURACION', '').strip()
+    if not url:
+        print('::warning::Falta el secreto ONEDRIVE_FACTURACION: los pagarés no traen el RUC automático.')
+        return {}
+    data, metodo = _onedrive_bytes(url)
+    print(f'  FACTURACION HISTORICA: OneDrive ({metodo}), {len(data):,} bytes')
+    wb = openpyxl.load_workbook(BytesIO(data), read_only=True, data_only=True)
+    rucs, en_lista = {}, False
+    for row in wb['CONFIG'].iter_rows(values_only=True):
+        celdas = [str(x).strip().upper() if x is not None else '' for x in row[:4]]
+        if 'EMPRESA' in celdas and 'RUC' in celdas:
+            i_emp, i_ruc = celdas.index('EMPRESA'), celdas.index('RUC')
+            en_lista = True
+            continue
+        if en_lista and len(row) > max(i_emp, i_ruc):
+            emp, ruc = row[i_emp], row[i_ruc]
+            if emp and ruc:
+                rucs[str(emp).strip()] = str(ruc).strip()
+    return rucs
+
 
 def update_html(app_data):
     escribir_datos_cifrados(app_data)
@@ -410,6 +456,12 @@ def main():
 
     print('Calculando datos...')
     app_data = build_app_data(df_v, df_c, wb_v, descripciones, cotizador_prods)
+    try:
+        app_data['rucs'] = load_rucs()
+        print(f'  RUC de clientes: {len(app_data["rucs"])}')
+    except Exception as ex:   # si falla, la actualización sigue igual (sin RUC automático)
+        print(f'::warning::No se pudo leer FACTURACION HISTORICA ({ex}): los pagarés no traen el RUC automático.')
+        app_data['rucs'] = {}
     update_html(app_data)
     print(f'Listo. Productos: {len(app_data["catalogo"])}, Clientes: {len(app_data["clientes"])}')
 
