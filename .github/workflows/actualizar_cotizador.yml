@@ -90,3 +90,13 @@ jobs:
             echo "Intento $i de subida fallido; reintento en 20 s..."; sleep 20
           done
           echo "No se pudo subir después de 5 intentos."; exit 1
+
+      # Facturas PDF de la campaña para el portal de clientes. Si falla, no afecta lo anterior.
+      - name: Facturas PDF para el portal de clientes
+        if: steps.gate.outputs.run == 'true'
+        continue-on-error: true
+        run: python subir_facturas.py
+        env:
+          ONEDRIVE_FACTURAS: ${{ secrets.ONEDRIVE_FACTURAS }}
+          ONEDRIVE_FACTURACION: ${{ secrets.ONEDRIVE_FACTURACION }}
+          LS_ADMIN_KEY: ${{ secrets.LS_ADMIN_KEY }}
