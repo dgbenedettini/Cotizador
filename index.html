@@ -813,7 +813,7 @@ function pendResumen(p,r){
   if(r.d>0) h+='<div class="pe-res"><span>Vendido pendiente de entrega</span><b class="pe-txt">+'+movFmt(r.d)+'</b></div>'
     +'<div><span>En dep&oacute;sito (f&iacute;sico)</span><b>'+movFmt(p.stock+r.d)+' u</b></div>';
   h+='<div class="pe-lista">'+r.lista.map(function(x){
-      return '<div><span>'+movFecha(x.fecha)+' &middot; '+movEsc(x.cliente)+'</span><span>'+movFmt(x.volumen)+' u'+(x.desc?' (ya descontada)':'')+'</span></div>';
+      return '<div><span>'+movFecha(x.fecha)+' &middot; '+movEsc(x.cliente)+'</span><span>'+movFmt(x.volumen)+' u'+(x.vendido?' (de '+movFmt(x.vendido)+', resto retirado)':'')+(x.desc?' (ya descontada)':'')+'</span></div>';
     }).join('')+'</div>';
   return h;
 }

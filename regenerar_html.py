@@ -1,5 +1,6 @@
 import requests
 import json
+import re
 import pandas as pd
 import openpyxl
 import os
@@ -258,13 +259,96 @@ def build_movimientos(df):
         mov[k].sort(key=lambda m: m[0])
     return mov
 
-def build_pendientes(df_v, df_stock):
+def _rto_clave(t):
+    """'001-00001204' y '001-0001204' son el mismo remito: se compara sin ceros a la izquierda."""
+    m = re.match(r'^\s*(\d+)\s*-\s*0*(\d+)\s*$', str(t or ''))
+    return f'{int(m.group(1))}-{int(m.group(2))}' if m else str(t or '').strip().upper()
+
+def _rto_expandir(t):
+    """'001-00001204/05/06' -> ['001-00001204', '001-00001205', '001-00001206']"""
+    partes = [x.strip() for x in str(t or '').split('/') if x.strip()]
+    if not partes:
+        return []
+    base, out = partes[0], [partes[0]]
+    for p in partes[1:]:
+        out.append(base[:len(base) - len(p)] + p if p.isdigit() and len(p) < len(base) else p)
+    return out
+
+def leer_retiros(wb_v):
+    """Hoja ENTREGAS: [(remito, CLIENTE, PRODUCTO, volumen, fecha_iso), ...]"""
+    if 'ENTREGAS' not in wb_v.sheetnames:
+        return []
+    up = lambda x: '' if x is None else str(x).strip().upper()
+    hdr, out = None, []
+    for row in wb_v['ENTREGAS'].iter_rows(values_only=True):
+        t = [up(v) for v in row]
+        if hdr is None:
+            if 'RTO' in t and 'CLIENTE' in t and 'PRODUCTO' in t and 'VOLUMEN' in t:
+                hdr = (t.index('RTO'), t.index('CLIENTE'), t.index('PRODUCTO'), t.index('VOLUMEN'),
+                       t.index('FECHA') if 'FECHA' in t else None)
+            continue
+        ir, ic, ip, iv, ifc = hdr
+        try:
+            vol = float(row[iv]) if len(row) > iv and row[iv] is not None else 0.0
+        except (TypeError, ValueError):
+            vol = 0.0
+        if vol <= 0:
+            continue
+        out.append((up(row[ir]) if len(row) > ir else '', up(row[ic]), up(row[ip]), vol,
+                    _fecha_iso(row[ifc]) if ifc is not None and len(row) > ifc else ''))
+    return out
+
+def calc_retirado(df_v, retiros):
+    """Volumen ya retirado de cada venta PENDIENTE (indice de df_v -> volumen), segun la hoja ENTREGAS.
+    Mismo cliente y producto: primero los remitos anotados en la venta, despues los de fecha igual
+    o posterior a la venta. No se usan remitos de ventas ya entregadas (por remito+cliente+producto)."""
+    up = lambda x: '' if x is None or (isinstance(x, float) and pd.isna(x)) else str(x).strip().upper()
+    tiene_rto = 'RTO' in df_v.columns
+    usados = set()
+    pend = []
+    for idx, r in df_v.iterrows():
+        rto = up(r['RTO']) if tiene_rto else ''
+        cli, prod = up(r['CLIENTE']), up(r['PRODUCTO'])
+        if up(r['ESTADO']) == 'PENDIENTE':
+            vol = float(r['VOLUMEN']) if pd.notna(r['VOLUMEN']) else 0.0
+            if vol > 0:
+                pend.append((_fecha_iso(r['FECHA']), idx, cli, prod, vol, {_rto_clave(x) for x in _rto_expandir(rto)}))
+        elif rto:
+            for x in _rto_expandir(rto):
+                usados.add((_rto_clave(x), cli, prod))
+    pool = {}
+    for rto, cli, prod, vol, fecha in retiros:
+        k = _rto_clave(rto) if rto else ''
+        if k and (k, cli, prod) in usados:
+            continue
+        pool.setdefault((cli, prod), []).append({'k': k, 'f': fecha, 'v': vol})
+    res = {}
+    for fecha, idx, cli, prod, vol, mis in sorted(pend, key=lambda x: (x[0], str(x[1]))):
+        lista = pool.get((cli, prod))
+        if not lista:
+            continue
+        falta, tot = vol, 0.0
+        for pri in (True, False):
+            for e in lista:
+                if falta <= 0.0001 or e['v'] <= 0.0001 or pri != bool(e['k'] and e['k'] in mis):
+                    continue
+                if not pri and fecha and (not e['f'] or e['f'] < fecha):
+                    continue
+                t = min(e['v'], falta)
+                e['v'] -= t; falta -= t; tot += t
+        if tot > 0:
+            res[idx] = tot
+    return res
+
+def build_pendientes(df_v, df_stock, retirado=None):
     """Ventas con ESTADO = PENDIENTE (aún no entregadas).
     'desc' = True si la hoja STOCK ya tiene la salida (mismo cliente, producto, fecha y volumen):
     en ese caso la mercadería sigue en depósito aunque no figure en el stock.
-    'desc' = False (lo normal): todavía no se descontó, figura en el stock pero está comprometida."""
+    'desc' = False (lo normal): todavía no se descontó, figura en el stock pero está comprometida.
+    retirado: retiros parciales (hoja ENTREGAS); 'volumen' queda en lo que falta retirar."""
     if 'ESTADO' not in df_v.columns:
         return []
+    retirado = retirado or {}
     up = lambda x: '' if x is None or (isinstance(x, float) and pd.isna(x)) else str(x).strip().upper()
     nombres_stock = {}
     for p in df_stock['PRODUCTO'].unique():
@@ -273,7 +357,7 @@ def build_pendientes(df_v, df_stock):
                for _, r in df_stock.iterrows() if pd.notna(r['VOLUMEN']) and r['VOLUMEN'] < 0]
     usadas = set()
     out = []
-    for _, r in df_v.iterrows():
+    for idx, r in df_v.iterrows():
         if up(r['ESTADO']) != 'PENDIENTE':
             continue
         vol = float(r['VOLUMEN']) if pd.notna(r['VOLUMEN']) else 0.0
@@ -282,11 +366,19 @@ def build_pendientes(df_v, df_stock):
         for i, s in enumerate(salidas):
             if i not in usadas and s[0] == fecha and s[1] == cli and s[2] == prod and abs(s[3] + vol) < 0.01:
                 usadas.add(i); desc = True; break
-        out.append({'fecha': fecha, 'cliente': str(r['CLIENTE']).strip(),
-                    'producto': nombres_stock.get(prod, str(r['PRODUCTO']).strip()),
-                    'volumen': vol,
-                    'total': float(r['TOTAL C/IVA']) if pd.notna(r['TOTAL C/IVA']) else 0.0,
-                    'desc': desc})
+        ret = retirado.get(idx, 0.0)
+        resta = vol - ret
+        if vol > 0 and resta <= 0.01:
+            continue   # ya se retiró todo
+        total = float(r['TOTAL C/IVA']) if pd.notna(r['TOTAL C/IVA']) else 0.0
+        item = {'fecha': fecha, 'cliente': str(r['CLIENTE']).strip(),
+                'producto': nombres_stock.get(prod, str(r['PRODUCTO']).strip()),
+                'volumen': resta if ret > 0 else vol,
+                'total': total * resta / vol if ret > 0 else total,
+                'desc': desc}
+        if ret > 0:
+            item['vendido'] = vol
+        out.append(item)
     return out
 
 def build_app_data(df_v, df_c, wb_v, descripciones, cotizador_prods):
@@ -299,7 +391,13 @@ def build_app_data(df_v, df_c, wb_v, descripciones, cotizador_prods):
         print(f'  AVISO: no se pudieron armar los movimientos de stock: {ex}')
         movimientos = {}
     try:
-        pendientes = build_pendientes(df_v, df_stock)
+        try:
+            retirado = calc_retirado(df_v, leer_retiros(wb_v))
+            print(f'  Retiros parciales (hoja ENTREGAS): {len(retirado)} ventas pendientes con retiros')
+        except Exception as ex:   # si falla, quedan los pendientes completos como antes
+            print(f'  AVISO: no se pudieron leer los retiros de ENTREGAS: {ex}')
+            retirado = {}
+        pendientes = build_pendientes(df_v, df_stock, retirado)
         print(f'  Ventas pendientes de entrega: {len(pendientes)} ({sum(1 for p in pendientes if p["desc"])} ya descontadas en STOCK)')
     except Exception as ex:   # si falla, la actualización sigue igual
         print(f'  AVISO: no se pudieron armar las ventas pendientes: {ex}')
