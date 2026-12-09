@@ -7,7 +7,7 @@
    ============================================================ */
 var PG_DESDE = 774;     // primera factura con pagaré automático (de aquí en adelante)
 var PG_PORTAL = 'https://dgbenedettini.github.io/Cotizador/validar.html?token=';
-var _pg = {lista: [], sel: {}, filtro: ''};
+var _pg = {lista: [], sel: {}, filtro: '', vista: 'pagares', facturas: [], abierto: {}};
 
 function pgDatos(){ return window.__LS_DATA__ || (typeof APP_DATA !== 'undefined' ? APP_DATA : {}); }
 function pgEsc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
@@ -59,6 +59,7 @@ async function cargarPagares(){
   el.innerHTML = '<div class="empty">Cargando&hellip;</div>';
   try{ _pg.lista = await sbRpc('admin_listar_pagares', {p_admin_key: k}) || []; }
   catch(e){ el.innerHTML = '<div class="empty">No se pudo cargar: ' + pgEsc(e.message) + '</div>'; return; }
+  try{ _pg.facturas = await sbRpc('admin_listar_facturas_pdf', {p_admin_key: k}) || []; }catch(e){ _pg.facturas = []; }
   _pg.sel = {};
   _pg.hayCampos = hayCampos;
   pgRender();
@@ -70,12 +71,16 @@ function pgRender(){
   _pg.lista.forEach(function(p){ if(p.estado !== 'anulado') (p.facturas || []).forEach(function(f){ usadas[f] = p.numero; }); });
   var q = pgNorm(_pg.filtro);
   var ok = function(nombre){ return !q || pgNorm(nombre).indexOf(q) >= 0; };
+  var tabs = '<div class="pg-vistas"><button class="' + (_pg.vista === 'pagares' ? 'on' : '') + '" onclick="pgVista(\'pagares\')">Pagar&eacute;s</button>'
+    + '<button class="' + (_pg.vista === 'clientes' ? 'on' : '') + '" onclick="pgVista(\'clientes\')">Por cliente</button></div>';
+  if(_pg.vista === 'clientes'){ el.innerHTML = tabs + pgClientesHtml(ok); return; }
   var sinPg = pgFacturas().filter(function(f){ return !usadas[f.factura] && ok(f.cliente); });
   var pend = _pg.lista.filter(function(p){ return p.estado === 'pendiente' && ok(p.razon_social); });
   var firm = _pg.lista.filter(function(p){ return p.estado === 'firmado' && ok(p.razon_social); });
   var anul = _pg.lista.filter(function(p){ return p.estado === 'anulado' && ok(p.razon_social); });
   var h = '';
 
+  h += tabs;
   h += '<div class="pg-tt">Facturas financiadas sin pagar&eacute; <span>desde la N&deg; ' + PG_DESDE + '</span></div>';
   if(!_pg.hayCampos) h += '<div class="pg-nota">Los datos todav&iacute;a no traen el N&deg; de factura: aparecen despu&eacute;s de la pr&oacute;xima actualizaci&oacute;n autom&aacute;tica.</div>';
   else if(!sinPg.length) h += '<div class="pg-nota">No hay facturas financiadas nuevas pendientes de pagar&eacute;.</div>';
@@ -227,3 +232,78 @@ function pgOverlay(){
   ov.style.display = 'flex'; return ov;
 }
 function pgCerrar(){ var ov = document.getElementById('pg-ov'); if(ov){ ov.style.display = 'none'; ov.innerHTML = ''; } }
+
+/* ---------- Vista "Por cliente": pagarés + facturas escaneadas, como las ve el cliente ---------- */
+function pgVista(v){ _pg.vista = v; pgRender(); }
+function pgRucKey(r){ return String(r || '').replace(/\D/g, ''); }
+function pgClientesHtml(ok){
+  var C = {};
+  function cli(ruc, nombre){ var k = pgRucKey(ruc); if(!k) return null; var o = C[k] || (C[k] = {ruc: ruc, nombre: nombre, pagares: [], facturas: []}); if(!o.nombre) o.nombre = nombre; return o; }
+  _pg.lista.forEach(function(p){ if(p.estado === 'anulado') return; var o = cli(p.ruc, p.razon_social); if(o){ o.nombre = p.razon_social || o.nombre; o.pagares.push(p); } });
+  _pg.facturas.forEach(function(f){ var o = cli(f.ruc, f.razon_social); if(o) o.facturas.push(f); });
+  var L = Object.keys(C).map(function(k){ return C[k]; }).filter(function(o){ return ok(o.nombre) || pgRucKey(o.ruc).indexOf(pgRucKey(_pg.filtro)) === 0 && pgRucKey(_pg.filtro); })
+    .sort(function(a, b){ return String(a.nombre).localeCompare(String(b.nombre)); });
+  if(!L.length) return '<div class="pg-nota">' + (_pg.facturas.length || _pg.lista.length ? 'Ningún cliente coincide con la búsqueda.' : 'Todavía no hay facturas ni pagarés cargados.') + '</div>';
+  return '<div class="pg-tt">' + L.length + ' clientes</div>' + L.map(function(o){
+    var k = pgRucKey(o.ruc), abierto = !!_pg.abierto[k];
+    var fcs = o.facturas.filter(function(f){ return f.tipo === 'FC'; }).sort(function(a, b){ return a.numero < b.numero ? 1 : -1; });
+    var nums = {}; fcs.forEach(function(f){ nums[f.numero] = 1; });
+    var totFc = fcs.reduce(function(s, f){ return s + (f.monto || 0); }, 0);
+    var pend = o.pagares.filter(function(p){ return p.estado === 'pendiente'; }).length;
+    var h = '<div class="pg-it pg-cli"><div class="pg-r" onclick="pgAbrirCli(\'' + k + '\')" style="cursor:pointer"><div style="flex:1;min-width:0">'
+      + '<div class="pg-nm">' + pgEsc(o.nombre) + '</div><div class="pg-sb">RUC ' + pgEsc(o.ruc) + ' &middot; ' + fcs.length + ' factura' + (fcs.length === 1 ? '' : 's')
+      + (fcs.length ? ' &middot; <b>' + pgUSD(totFc) + '</b>' : '') + (o.facturas.length > fcs.length ? ' &middot; ' + (o.facturas.length - fcs.length) + ' NC' : '') + ' &middot; ' + o.pagares.length + ' pagar&eacute;' + (o.pagares.length === 1 ? '' : 's') + '</div></div>'
+      + (pend ? '<span class="pg-ch pg-c1">' + pend + ' SIN FIRMAR</span>' : '') + '<span class="pg-flecha">' + (abierto ? '&#9650;' : '&#9660;') + '</span></div>';
+    if(abierto){
+      if(o.pagares.length){
+        h += '<div class="pg-sub">Pagar&eacute;s</div>' + o.pagares.map(function(p){
+          var ch = p.estado === 'firmado' ? '<span class="pg-ch pg-c3">FIRMADO</span>' : '<span class="pg-ch pg-c1">SIN FIRMAR</span>';
+          return '<div class="pg-fila"><div><div class="pg-fn">N&deg; ' + pgEsc(p.numero) + ' ' + ch + '</div><div class="pg-sb">' + pgUSD(p.monto) + ' &middot; vence ' + pgDdmm(p.vencimiento) + '</div></div>'
+            + '<button onclick="pgPdf(\'' + p.id + '\')">PDF</button></div>';
+        }).join('');
+      }
+      h += '<div class="pg-sub">Facturas &middot; campa&ntilde;a 26-27</div>';
+      if(!o.facturas.length) h += '<div class="pg-nota">Sin facturas escaneadas cargadas.</div>';
+      function fila(f, nc){
+        return '<div class="pg-fila' + (nc ? ' pg-nc' : '') + '"><div><div class="pg-fn">' + (nc ? 'Nota de cr&eacute;dito ' : 'Factura ') + pgEsc(f.numero) + '</div>'
+          + '<div class="pg-sb">' + pgDdmm(f.fecha) + (f.monto != null ? ' &middot; ' + pgUSD(nc ? -Math.abs(f.monto) : f.monto) : '') + '</div></div>'
+          + '<button onclick="pgBajarFactura(\'' + f.id + '\',this)">PDF</button></div>';
+      }
+      fcs.forEach(function(f){
+        h += fila(f, false);
+        o.facturas.filter(function(n){ return n.tipo === 'NC' && n.factura_ref === f.numero; }).forEach(function(n){ h += fila(n, true); });
+      });
+      o.facturas.filter(function(n){ return n.tipo === 'NC' && !nums[n.factura_ref]; }).forEach(function(n){ h += fila(n, true); });
+    }
+    return h + '</div>';
+  }).join('');
+}
+function pgAbrirCli(k){ _pg.abierto[k] = !_pg.abierto[k]; pgRender(); }
+async function pgBajarFactura(id, btn){
+  var txt = btn ? btn.innerHTML : ''; if(btn){ btn.disabled = true; btn.textContent = '...'; }
+  try{
+    var r = await sbRpc('admin_factura_pdf', {p_admin_key: getAdminKey(), p_id: id});
+    var bin = atob(r.pdf_b64), arr = new Uint8Array(bin.length);
+    for(var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    var blob = new Blob([arr], {type: 'application/pdf'}), file = null;
+    try{ file = new File([blob], r.archivo, {type: 'application/pdf'}); }catch(e){}
+    if(file && navigator.canShare && navigator.canShare({files: [file]}) && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)){
+      try{ await navigator.share({files: [file], title: r.archivo}); return; }catch(e){ if(e && e.name === 'AbortError') return; }
+    }
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = r.archivo; document.body.appendChild(a); a.click();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  }catch(e){ alert('No se pudo bajar la factura: ' + e.message); }
+  finally{ if(btn){ btn.disabled = false; btn.innerHTML = txt; } }
+}
+(function(){
+  var css = '.pg-vistas{display:flex;background:var(--s2);border:1px solid var(--bd2);border-radius:10px;padding:3px;margin:12px 0 4px}'
+    + '.pg-vistas button{flex:1;border:none;background:none;color:var(--t2);padding:8px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit}'
+    + '.pg-vistas button.on{background:var(--g);color:#fff}'
+    + '.pg-flecha{color:var(--t3);font-size:11px;margin-left:8px;align-self:center}'
+    + '.pg-sub{font-size:10.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.5px;font-weight:700;margin:14px 0 4px}'
+    + '.pg-fila{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--bd)}'
+    + '.pg-fila:last-child{border-bottom:none}.pg-fn{font-size:13.5px;font-weight:600}.pg-fn .pg-ch{margin-left:6px;font-size:9.5px}'
+    + '.pg-fila button{padding:6px 12px;border:1px solid var(--g);border-radius:8px;background:none;color:var(--g);font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}'
+    + '.pg-fila button:disabled{opacity:.6}.pg-nc{padding-left:12px;border-left:3px solid var(--a)}.pg-nc .pg-fn{color:var(--a)}';
+  var s = document.createElement('style'); s.textContent = css; (document.head || document.documentElement).appendChild(s);
+})();
