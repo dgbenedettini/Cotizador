@@ -475,7 +475,8 @@ def build_app_data(df_v, df_c, wb_v, descripciones, cotizador_prods):
             'estado':    str(row['ESTADO']).strip().upper() if 'ESTADO' in row.index and pd.notna(row['ESTADO']) else '',
             'factura':   _txt(row.get('FACTURA N°')),
             'vto':       _fecha_ddmm(row.get('VTO CLIENTE')),
-            'fecha_fact': _fecha_ddmm(row.get('FECHA FACT'))
+            'fecha_fact': _fecha_ddmm(row.get('FECHA FACT')),
+            'remito':    _txt(row.get('RTO'))
         })
 
     return {
