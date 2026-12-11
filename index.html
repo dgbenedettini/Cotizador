@@ -290,8 +290,8 @@ body.priv-on .priv{display:none !important}
 
 function fmt(n){if(n==null||isNaN(n))return '-';return '$'+n.toFixed(2);}
 function fmtInt(n){if(n==null||isNaN(n))return '-';return n.toLocaleString('es-PY',{maximumFractionDigits:0});}
-function mbClass(mb){if(mb==null)return '';if(mb>=25)return 'mb-high';if(mb>=15)return 'mb-med';return 'mb-low';}
-function chipClass(mb){if(mb==null)return 'mb-chip';if(mb<0)return 'mb-chip chip-neg';if(mb>=25)return 'mb-chip chip-high';if(mb>=15)return 'mb-chip chip-med';return 'mb-chip chip-low';}
+function mbClass(mb){if(mb==null)return '';if(mb>18)return 'mb-high';if(mb>12)return 'mb-med';return 'mb-low';}
+function chipClass(mb){if(mb==null)return 'mb-chip';if(mb<0)return 'mb-chip chip-neg';if(mb>18)return 'mb-chip chip-high';if(mb>12)return 'mb-chip chip-med';return 'mb-chip chip-low';}
 
 let currentClient=null, selectedProd=null, allHistoryItems=[];
 let quoteItems=[];
