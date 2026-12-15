@@ -61,6 +61,7 @@ async function cargarPagares(){
   catch(e){ el.innerHTML = '<div class="empty">No se pudo cargar: ' + pgEsc(e.message) + '</div>'; return; }
   try{ _pg.facturas = await sbRpc('admin_listar_facturas_pdf', {p_admin_key: k}) || []; }catch(e){ _pg.facturas = []; }
   try{ _pg.sinPg = await sbRpc('admin_listar_sin_pagare', {p_admin_key: k}) || []; }catch(e){ _pg.sinPg = []; }
+  try{ _pg.talonarios = await sbRpc('admin_listar_plantillas', {p_admin_key: k}) || []; }catch(e){ _pg.talonarios = []; }
   _pg.sel = {};
   _pg.hayCampos = hayCampos;
   pgRender();
@@ -82,7 +83,7 @@ function pgRender(){
   var anul = _pg.lista.filter(function(p){ return p.estado === 'anulado' && ok(p.razon_social); });
   var h = '';
 
-  h += tabs;
+  h += tabs + pgAvisoTalonario();
   h += '<div class="pg-tt">Facturas financiadas sin pagar&eacute; <span>desde la N&deg; ' + PG_DESDE + '</span></div>';
   if(!_pg.hayCampos) h += '<div class="pg-nota">Los datos todav&iacute;a no traen el N&deg; de factura: aparecen despu&eacute;s de la pr&oacute;xima actualizaci&oacute;n autom&aacute;tica.</div>';
   else if(!sinPg.length) h += '<div class="pg-nota">No hay facturas financiadas nuevas pendientes de pagar&eacute;.</div>';
@@ -350,3 +351,17 @@ async function pgQuitarSinPagare(factura){
     + '.pg-volver-lista{padding:6px 10px;border:1px solid var(--g);border-radius:8px;background:none;color:var(--g);font-size:12px;font-weight:600;cursor:pointer;font-family:inherit;white-space:nowrap}';
   var s = document.createElement('style'); s.textContent = css; (document.head || document.documentElement).appendChild(s);
 })();
+
+/* ---------- Aviso: el talonario de facturas se está terminando ---------- */
+function pgAvisoTalonario(){
+  var T = _pg.talonarios || []; if(!T.length) return '';
+  var V = pgDatos().ventas || {}, ult = 0;
+  Object.keys(V).forEach(function(c){ (V[c] || []).forEach(function(v){ var n = parseInt(pagareNumeroFactura(v.factura || ''), 10); if(n > ult) ult = n; }); });
+  if(!ult) return '';
+  var en = function(n){ return T.filter(function(t){ return t.desde <= n && n <= t.hasta; })[0]; };
+  var t = en(ult);
+  if(!t) return '<div class="pg-av" style="margin:10px 0">La factura N&deg; ' + ult + ' no corresponde a ning&uacute;n talonario cargado: pasale a Claude la hoja en blanco del talonario nuevo.</div>';
+  var quedan = t.hasta - ult;
+  if(quedan > 10 || en(t.hasta + 1)) return '';
+  return '<div class="pg-av" style="margin:10px 0">Quedan ' + quedan + ' facturas del talonario ' + t.timbrado + ' (hasta la N&deg; ' + t.hasta + '). Pasale a Claude la hoja en blanco del talonario siguiente para que las facturas sigan saliendo con su timbrado.</div>';
+}
