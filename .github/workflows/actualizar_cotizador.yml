@@ -3,15 +3,13 @@ name: Actualizar Cotizador
 # GitHub retrasa o saltea los cron exactos. En vez de pedir 3 horarios fijos,
 # el workflow se despierta cada 30 minutos y el paso "gate" decide si corresponde
 # actualizar según la franja horaria de Paraguay (GMT-3), una sola vez por franja:
-#   Mañana   07:00 - 11:59
-#   Mediodía 12:00 - 14:59
-#   Tarde    18:00 - 20:59
+#   08:00 - 10:59 · 11:00 - 14:59 · 15:00 - 16:59 · 17:00 - 19:59 · 20:00 - 21:59
 # Para saber si ya corrió en la franja, mira el historial de commits del repo
 # (commits de github-actions[bot] desde el inicio de la franja de hoy).
 
 on:
   schedule:
-    - cron: '5,35 10-23 * * 1-6'   # cada 30 min, 07:05 a 20:35 Paraguay, lunes a sábado
+    - cron: '5,35 11-23,0 * * *'   # cada 30 min, 08:05 a 21:35 Paraguay (el gate saltea los domingos)
   workflow_dispatch:                # corrida manual: siempre actualiza, sin gate
 
 concurrency:
@@ -42,9 +40,11 @@ jobs:
           if [ "$DOW" -eq 7 ]; then
             echo "Domingo: no se actualiza."; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if   [ $H -ge 7 ]  && [ $H -lt 12 ]; then FRANJA="manana";   INICIO="07"
-          elif [ $H -ge 12 ] && [ $H -lt 15 ]; then FRANJA="mediodia"; INICIO="12"
-          elif [ $H -ge 18 ] && [ $H -lt 21 ]; then FRANJA="tarde";    INICIO="18"
+          if   [ $H -ge 8 ]  && [ $H -lt 11 ]; then FRANJA="08h"; INICIO="08"
+          elif [ $H -ge 11 ] && [ $H -lt 15 ]; then FRANJA="11h"; INICIO="11"
+          elif [ $H -ge 15 ] && [ $H -lt 17 ]; then FRANJA="15h"; INICIO="15"
+          elif [ $H -ge 17 ] && [ $H -lt 20 ]; then FRANJA="17h"; INICIO="17"
+          elif [ $H -ge 20 ] && [ $H -lt 22 ]; then FRANJA="20h"; INICIO="20"
           else
             echo "Hora $H fuera de franja: no se actualiza."; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
