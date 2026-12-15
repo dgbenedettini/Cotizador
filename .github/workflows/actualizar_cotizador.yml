@@ -64,7 +64,7 @@ jobs:
 
       - name: Instalar dependencias
         if: steps.gate.outputs.run == 'true'
-        run: pip install requests pandas openpyxl cryptography
+        run: pip install requests pandas openpyxl cryptography pypdf reportlab pillow
 
       - name: Regenerar HTML
         if: steps.gate.outputs.run == 'true'

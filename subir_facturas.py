@@ -7,6 +7,10 @@ Sube al portal de clientes (Supabase) los PDF de las facturas de la campaña 26-
 - No sube las ANULADAS. Las notas de crédito se muestran junto a la factura que corrigen
   (la factura se toma del nombre del archivo: "001-0000076 NOTA DE CREDITO - FC 001-0000710.pdf").
 - Solo sube lo nuevo o lo que cambió en OneDrive; si un archivo desaparece o pasa a ANULADA, lo quita.
+- Facturas de ERAS: si en la carpeta está "Factura_A_00000xxx.pdf" (el PDF que imprime ERAS, solo los datos),
+  se arma la factura completa sobre la hoja en blanco del talonario que corresponde a ese número
+  (carpeta PLANTILLAS de OneDrive -> tabla privada plantillas_factura de Supabase) y se publica esa en lugar
+  del escaneo. Si ningún talonario cubre el número, se usa el escaneo y queda un aviso.
 Si algo falla, termina con aviso y no afecta la actualización del Cotizador.
 """
 import os, re, sys, base64, time
@@ -93,6 +97,85 @@ def leer_facturacion(xls):
     return out
 
 
+ERAS = re.compile(r'^FACTURA_A_0*(\d+)\.PDF$')
+DY_ERAS = 6.0          # ajuste vertical del PDF de ERAS sobre la hoja (puntos), calibrado con la factura 778
+
+
+def plantillas_sincronizar(clave, h, raiz):
+    """Lleva a Supabase (tabla privada plantillas_factura) las hojas en blanco de los talonarios que están en
+    la carpeta PLANTILLAS de OneDrive (dentro de FC EMITIDAS LATITUD SUR). Nombre del archivo:
+    "TIMBRADO <timbrado> <desde>-<hasta>.<pdf|jpg|jpeg|png>", por ejemplo "TIMBRADO 19082604 726-825.pdf"."""
+    carp = next((i for i in raiz if 'folder' in i and i['name'].strip().upper() == 'PLANTILLAS'), None)
+    if not carp:
+        return
+    drive = carp['parentReference']['driveId']
+    hay = {p['timbrado']: p for p in (rpc('admin_listar_plantillas', p_admin_key=clave) or [])}
+    for f in od_hijos(f'{OD}/drives/{drive}/items/{carp["id"]}/children?$top=200', h):
+        if 'file' not in f:
+            continue
+        m = re.match(r'^TIMBRADO[ _-]+(\d+)[ _-]+(\d+)\s*-\s*(\d+)\.(PDF|JPG|JPEG|PNG)$', f['name'].strip().upper())
+        if not m:
+            print(f'::warning::PLANTILLAS: no entiendo el nombre "{f["name"]}" (debe ser "TIMBRADO 19082604 726-825.pdf").')
+            continue
+        timbrado, desde, hasta, ext = m.groups()
+        tipo = {'JPEG': 'jpg'}.get(ext, ext.lower())
+        marca = f"{f['size']} {f.get('lastModifiedDateTime', '')}"
+        p = hay.get(timbrado)
+        if p and int(p['desde']) == int(desde) and int(p['hasta']) == int(hasta) and (p.get('vigencia') or '') == marca:
+            continue
+        r = requests.get(f'{OD}/drives/{drive}/items/{f["id"]}/content', headers=h, timeout=120)
+        r.raise_for_status()
+        rpc('admin_subir_plantilla', p_admin_key=clave, p_timbrado=timbrado, p_desde=int(desde), p_hasta=int(hasta),
+            p_vigencia=marca, p_tipo=tipo, p_contenido_b64=base64.b64encode(r.content).decode())
+        print(f'Talonario {timbrado} (facturas {desde} a {hasta}) cargado desde PLANTILLAS.')
+
+
+def plantillas_cargar(clave):
+    """Talonarios: [{timbrado, desde, hasta, ...}] y una función que trae el contenido cuando hace falta."""
+    try:
+        lista = rpc('admin_listar_plantillas', p_admin_key=clave) or []
+    except Exception as e:
+        print(f'::warning::No se pudieron leer las plantillas de talonarios: {e}')
+        return [], None
+    cache = {}
+    def contenido(timbrado):
+        if timbrado not in cache:
+            r = rpc('admin_plantilla', p_admin_key=clave, p_timbrado=timbrado)
+            cache[timbrado] = (r['tipo'], base64.b64decode(r['contenido_b64']))
+        return cache[timbrado]
+    return lista, contenido
+
+
+def plantilla_para(lista, n):
+    return next((p for p in lista if int(p['desde']) <= n <= int(p['hasta'])), None)
+
+
+def armar_eras(datos_pdf, tipo_plantilla, plantilla, numero7):
+    """Hoja del talonario + datos de ERAS + número de factura -> PDF (bytes)."""
+    from pypdf import PdfReader, PdfWriter, Transformation
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.utils import ImageReader
+    W, H = 595.27, 841.89
+    def base():
+        if tipo_plantilla == 'pdf':
+            return PdfReader(BytesIO(plantilla)).pages[0]
+        b = BytesIO(); cv = canvas.Canvas(b, pagesize=(W, H))
+        cv.drawImage(ImageReader(BytesIO(plantilla)), 0, 0, W, H); cv.save()
+        return PdfReader(BytesIO(b.getvalue())).pages[0]
+    b = BytesIO(); cv = canvas.Canvas(b, pagesize=(W, H))
+    cv.setFont('Helvetica', 15.5); cv.drawString(W * 0.823, H * (1 - 0.1255), numero7); cv.save()
+    numero_pag = PdfReader(BytesIO(b.getvalue())).pages[0]
+    out = PdfWriter()
+    for pag in PdfReader(BytesIO(datos_pdf)).pages:
+        hoja = base()
+        hoja.merge_page(numero_pag)
+        pag.add_transformation(Transformation().translate(0, DY_ERAS))
+        hoja.merge_page(pag)
+        out.add_page(hoja)
+    o = BytesIO(); out.write(o)
+    return o.getvalue()
+
+
 def interpretar(nombre):
     """Del nombre del archivo: (tipo, numero, factura_ref) o None si no corresponde subirlo."""
     if not nombre.lower().endswith('.pdf'):
@@ -121,6 +204,10 @@ def main():
     print(f'FACTURACION HISTORICA {CAMPANA}: {len(datos)} comprobantes')
 
     raiz = od_hijos(f'{OD}/shares/{share_id(carpeta)}/driveitem/children?$top=500', h)
+    try:
+        plantillas_sincronizar(clave, h, raiz)
+    except Exception as e:
+        print(f'::warning::No se pudieron leer las hojas de talonario de PLANTILLAS: {e}')
     emp = next((i for i in raiz if 'folder' in i and i['name'].strip().upper() == CARPETA_EMPRESA), None)
     if not emp:
         raise RuntimeError(f'No está la carpeta {CARPETA_EMPRESA}')
@@ -133,11 +220,59 @@ def main():
 
     actuales = {(x['tipo'], x['numero']): x for x in rpc('admin_facturas_pdf_estado', p_admin_key=clave, p_campana=CAMPANA)}
     vistos, subidos, sin_datos, errores = set(), 0, [], 0
+
+    # ---- Facturas de ERAS (prolijas, con la hoja del talonario) ----
+    eras = {}
+    for f in archivos:
+        m = ERAS.match(f['name'].strip().upper())
+        if m:
+            eras['001-' + m.group(1).zfill(7)] = f
+    talonarios, contenido = plantillas_cargar(clave) if eras else ([], None)
+    eras_ok = set()
+    for numero, f in sorted(eras.items()):
+        n = int(numero[4:])
+        p = plantilla_para(talonarios, n)
+        if not p:
+            print(f'::warning::{f["name"]}: no hay hoja de talonario cargada para la factura {n}; se usa el escaneo si existe.')
+            continue
+        d = datos.get(('FC', numero))
+        if not d or not d['ruc']:
+            sin_datos.append(f['name']); continue
+        if d['anulada']:
+            eras_ok.add(numero); continue
+        eras_ok.add(numero)
+        vistos.add(('FC', numero))
+        a = actuales.get(('FC', numero))
+        marca = f"ERAS {f.get('lastModifiedDateTime', '')} T{p['timbrado']}"
+        if a and a['modificado'] == marca and a['tamano'] == f['size'] and a['ruc'] == d['ruc'] \
+                and a['razon_social'] == d['razon_social'] and a['archivo'] == numero + '.pdf':
+            continue
+        try:
+            r = requests.get(f'{OD}/drives/{drive}/items/{f["id"]}/content', headers=h, timeout=120)
+            r.raise_for_status()
+            if r.content[:4] != b'%PDF':
+                raise RuntimeError('no es PDF')
+            tipo_p, hoja = contenido(p['timbrado'])
+            pdf = armar_eras(r.content, tipo_p, hoja, str(n).zfill(7))
+            rpc('admin_subir_factura_pdf', p_admin_key=clave, p_tipo='FC', p_numero=numero, p_campana=CAMPANA,
+                p_factura_ref='', p_ruc=d['ruc'], p_razon_social=d['razon_social'], p_fecha=d['fecha'], p_monto=d['monto'],
+                p_archivo=numero + '.pdf', p_tamano=f['size'], p_modificado=marca,
+                p_pdf_b64=base64.b64encode(pdf).decode())
+            subidos += 1
+        except Exception as e:
+            errores += 1; eras_ok.discard(numero); vistos.discard(('FC', numero))
+            print(f'::warning::{f["name"]}: {e}')
+
+    # ---- Escaneos (los que no tienen versión de ERAS) ----
     for f in sorted(archivos, key=lambda x: x['name']):
+        if ERAS.match(f['name'].strip().upper()):
+            continue
         it = interpretar(f['name'])
         if not it:
             continue
         tipo, numero, ref = it
+        if tipo == 'FC' and numero in eras_ok:
+            continue
         d = datos.get((tipo, numero))
         if not d or not d['ruc']:
             sin_datos.append(f['name']); continue
@@ -166,7 +301,18 @@ def main():
     for k in set(actuales) - vistos:
         rpc('admin_borrar_factura_pdf', p_admin_key=clave, p_tipo=k[0], p_numero=k[1], p_campana=CAMPANA)
         borrados += 1
-    print(f'Facturas en el portal: {len(vistos)} ({subidos} subidas/actualizadas, {borrados} quitadas, {errores} con error)')
+    print(f'Facturas en el portal: {len(vistos)} ({subidos} subidas/actualizadas, {borrados} quitadas, {errores} con error)'
+          + (f' · {len(eras_ok)} armadas desde ERAS' if eras else ''))
+    # ---- Aviso de fin de talonario ----
+    try:
+        lista = talonarios or rpc('admin_listar_plantillas', p_admin_key=clave) or []
+        nums = [int(k[1][4:]) for k in datos if k[0] == 'FC']
+        if lista and nums:
+            ult = max(nums); p = plantilla_para(lista, ult)
+            if p and int(p['hasta']) - ult <= 10 and not plantilla_para(lista, int(p['hasta']) + 1):
+                print(f"::warning::Quedan {int(p['hasta']) - ult} facturas del talonario {p['timbrado']} (hasta la {p['hasta']}): falta cargar la hoja del talonario siguiente.")
+    except Exception:
+        pass
     if sin_datos:
         print('::warning::Sin datos en FACTURACION HISTORICA (no se publican todavía): ' + ', '.join(sin_datos))
     return 0
