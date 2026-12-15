@@ -7,7 +7,7 @@
    ============================================================ */
 var PG_DESDE = 774;     // primera factura con pagaré automático (de aquí en adelante)
 var PG_PORTAL = 'https://dgbenedettini.github.io/Cotizador/validar.html?token=';
-var _pg = {lista: [], sel: {}, filtro: '', vista: 'pagares', facturas: [], abierto: {}};
+var _pg = {lista: [], sel: {}, filtro: '', vista: 'pagares', facturas: [], abierto: {}, sinPg: [], verSinPg: false};
 
 function pgDatos(){ return window.__LS_DATA__ || (typeof APP_DATA !== 'undefined' ? APP_DATA : {}); }
 function pgEsc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
@@ -60,6 +60,7 @@ async function cargarPagares(){
   try{ _pg.lista = await sbRpc('admin_listar_pagares', {p_admin_key: k}) || []; }
   catch(e){ el.innerHTML = '<div class="empty">No se pudo cargar: ' + pgEsc(e.message) + '</div>'; return; }
   try{ _pg.facturas = await sbRpc('admin_listar_facturas_pdf', {p_admin_key: k}) || []; }catch(e){ _pg.facturas = []; }
+  try{ _pg.sinPg = await sbRpc('admin_listar_sin_pagare', {p_admin_key: k}) || []; }catch(e){ _pg.sinPg = []; }
   _pg.sel = {};
   _pg.hayCampos = hayCampos;
   pgRender();
@@ -74,7 +75,8 @@ function pgRender(){
   var tabs = '<div class="pg-vistas"><button class="' + (_pg.vista === 'pagares' ? 'on' : '') + '" onclick="pgVista(\'pagares\')">Pagar&eacute;s</button>'
     + '<button class="' + (_pg.vista === 'clientes' ? 'on' : '') + '" onclick="pgVista(\'clientes\')">Por cliente</button></div>';
   if(_pg.vista === 'clientes'){ el.innerHTML = tabs + pgClientesHtml(ok); return; }
-  var sinPg = pgFacturas().filter(function(f){ return !usadas[f.factura] && ok(f.cliente); });
+  var excl = {}; _pg.sinPg.forEach(function(e){ excl[e.factura] = e; });
+  var sinPg = pgFacturas().filter(function(f){ return !usadas[f.factura] && !excl[f.factura] && ok(f.cliente); });
   var pend = _pg.lista.filter(function(p){ return p.estado === 'pendiente' && ok(p.razon_social); });
   var firm = _pg.lista.filter(function(p){ return p.estado === 'firmado' && ok(p.razon_social); });
   var anul = _pg.lista.filter(function(p){ return p.estado === 'anulado' && ok(p.razon_social); });
@@ -92,10 +94,11 @@ function pgRender(){
       + '<div class="pg-sb">Fc ' + pgEsc(f.factura) + ' &middot; ' + pgEsc(Object.keys(f.fechas)[0] || '') + ' &middot; <b>' + pgUSD(f.total) + '</b>' + (vto ? ' &middot; vence ' + pgEsc(vto) : '') + '</div>'
       + (f.avisos.length ? '<div class="pg-av">Revisar: ' + pgEsc(f.avisos.join(' · ')) + '</div>' : '')
       + '</div><span class="pg-ch pg-c1">SIN PAGAR&Eacute;</span></div>'
-      + '<div class="pg-bt"><button class="pg-g" onclick="pgAbrirGenerar([\'' + f.factura + '\'])">Generar pagar&eacute;</button></div></div>';
+      + '<div class="pg-bt"><button class="pg-g" onclick="pgAbrirGenerar([\'' + f.factura + '\'])">Generar pagar&eacute;</button>'
+      + '<button class="pg-sp" onclick="pgSinPagare([\'' + f.factura + '\'])">Venta sin pagar&eacute;</button></div></div>';
   });
   var nSel = Object.keys(_pg.sel).length;
-  if(nSel > 1) h += '<div class="pg-union"><span>' + nSel + ' facturas elegidas</span><button onclick="pgAbrirGenerar(Object.keys(_pg.sel))">Unir en un pagar&eacute;</button></div>';
+  if(nSel > 1) h += '<div class="pg-union"><span>' + nSel + ' facturas elegidas</span><span class="pg-union-b"><button class="pg-sp" onclick="pgSinPagare(Object.keys(_pg.sel))">Sin pagar&eacute;</button><button onclick="pgAbrirGenerar(Object.keys(_pg.sel))">Unir en un pagar&eacute;</button></span></div>';
 
   h += '<div class="pg-tt">Pendientes de firma</div>';
   if(!pend.length) h += '<div class="pg-nota">Ninguno.</div>';
@@ -118,6 +121,15 @@ function pgRender(){
       + '<span class="pg-ch pg-c3">FIRMADO</span></div>'
       + '<div class="pg-bt"><button class="pg-g" onclick="pgPdf(\'' + p.id + '\')">&#11015; PDF firmado</button></div></div>';
   });
+  var exL = _pg.sinPg.filter(function(e){ return ok(e.cliente); });
+  if(exL.length){
+    h += '<div class="pg-tt pg-tog" onclick="_pg.verSinPg=!_pg.verSinPg;pgRender()">Ventas sin pagar&eacute; (' + exL.length + ') <span>' + (_pg.verSinPg ? '&#9650; ocultar' : '&#9660; ver') + '</span></div>';
+    if(_pg.verSinPg) h += exL.map(function(e){
+      return '<div class="pg-it pg-anul"><div class="pg-r"><div style="flex:1;min-width:0"><div class="pg-sb">' + pgEsc(e.cliente || '') + ' &middot; Fc ' + pgEsc(e.factura)
+        + (e.monto != null ? ' &middot; ' + pgUSD(e.monto) : '') + (e.motivo ? ' &middot; ' + pgEsc(e.motivo) : '') + '</div></div>'
+        + '<button class="pg-volver-lista" onclick="pgQuitarSinPagare(\'' + e.factura + '\')">Volver a la lista</button></div></div>';
+    }).join('');
+  }
   if(anul.length) h += '<div class="pg-tt">Anulados</div>' + anul.map(function(p){
     return '<div class="pg-it pg-anul"><div class="pg-sb">' + pgEsc(p.razon_social) + ' &middot; N&deg; ' + pgEsc(p.numero) + ' &middot; ' + pgUSD(p.monto) + '</div></div>';
   }).join('');
@@ -305,5 +317,36 @@ async function pgBajarFactura(id, btn){
     + '.pg-fila:last-child{border-bottom:none}.pg-fn{font-size:13.5px;font-weight:600}.pg-fn .pg-ch{margin-left:6px;font-size:9.5px}'
     + '.pg-fila button{padding:6px 12px;border:1px solid var(--g);border-radius:8px;background:none;color:var(--g);font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}'
     + '.pg-fila button:disabled{opacity:.6}.pg-nc{padding-left:12px;border-left:3px solid var(--a)}.pg-nc .pg-fn{color:var(--a)}';
+  var s = document.createElement('style'); s.textContent = css; (document.head || document.documentElement).appendChild(s);
+})();
+
+/* ---------- Venta sin pagaré: saca la(s) factura(s) de la lista (se puede deshacer) ---------- */
+async function pgSinPagare(facturas){
+  var fs = pgFacturas().filter(function(f){ return facturas.indexOf(f.factura) >= 0; });
+  if(!fs.length) return;
+  var clientes = {}; fs.forEach(function(f){ clientes[f.cliente] = 1; });
+  var nombres = Object.keys(clientes).join(', ');
+  var motivo = prompt('Marcar como venta sin pagaré: ' + fs.map(function(f){ return 'Fc ' + f.factura; }).join(', ') + ' (' + nombres + ').\n\nSale de la lista de pendientes; se puede volver atrás desde "Ventas sin pagaré".\nMotivo (opcional):', '');
+  if(motivo === null) return;
+  try{
+    for(var i = 0; i < fs.length; i++){
+      await sbRpc('admin_marcar_sin_pagare', {p_admin_key: getAdminKey(), p_facturas: [fs[i].factura], p_cliente: fs[i].cliente, p_monto: fs[i].total, p_motivo: motivo});
+    }
+    _pg.sel = {};
+    _pg.sinPg = await sbRpc('admin_listar_sin_pagare', {p_admin_key: getAdminKey()}) || [];
+    pgRender();
+  }catch(e){ alert('No se pudo marcar: ' + e.message); }
+}
+async function pgQuitarSinPagare(factura){
+  try{
+    await sbRpc('admin_quitar_sin_pagare', {p_admin_key: getAdminKey(), p_factura: factura});
+    _pg.sinPg = await sbRpc('admin_listar_sin_pagare', {p_admin_key: getAdminKey()}) || [];
+    pgRender();
+  }catch(e){ alert('Error: ' + e.message); }
+}
+(function(){
+  var css = '.pg-bt button.pg-sp,.pg-union button.pg-sp{background:var(--s2);border:1px solid var(--bd2);color:var(--t2);font-weight:600}'
+    + '.pg-union-b{display:flex;gap:6px}.pg-tog{cursor:pointer}.pg-tog span{color:var(--g)}'
+    + '.pg-volver-lista{padding:6px 10px;border:1px solid var(--g);border-radius:8px;background:none;color:var(--g);font-size:12px;font-weight:600;cursor:pointer;font-family:inherit;white-space:nowrap}';
   var s = document.createElement('style'); s.textContent = css; (document.head || document.documentElement).appendChild(s);
 })();
