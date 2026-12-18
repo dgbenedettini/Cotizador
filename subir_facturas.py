@@ -3,7 +3,9 @@ Sube al portal de clientes (Supabase) los PDF de las facturas de la campaña 26-
 
 - Lee la carpeta compartida FC EMITIDAS LATITUD SUR (OneDrive) > LATITUD SUR > 2627.
   COOPAR y las otras campañas no se tocan.
-- Cliente y RUC de cada factura salen de FACTURACION HISTORICA (hoja FACTURACION).
+- Cliente y RUC de cada factura salen de FACTURACION HISTORICA (hoja FACTURACION). Si la factura todavía no está
+  ahí (no se apretó "Actualizar datos"), se toma de la hoja MANUALES o de VENTAS_2627 (suma de las líneas con ese
+  N° de factura), con el RUC de la lista EMPRESA/RUC de la hoja CONFIG. Así no hace falta abrir el Excel.
 - No sube las ANULADAS. Las notas de crédito se muestran junto a la factura que corrigen
   (la factura se toma del nombre del archivo: "001-0000076 NOTA DE CREDITO - FC 001-0000710.pdf").
 - Solo sube lo nuevo o lo que cambió en OneDrive; si un archivo desaparece o pasa a ANULADA, lo quita.
@@ -68,10 +70,51 @@ def bajar_excel(url, h):
     return BytesIO(r.content)
 
 
-def leer_facturacion(xls):
-    """{('FC'|'NC', numero): {...}} de la campaña, desde la hoja FACTURACION."""
-    wb = openpyxl.load_workbook(xls, read_only=True, data_only=True)
-    ws = wb['FACTURACION']
+def _up(x):
+    return re.sub(r'\s+', ' ', str(x or '')).strip().upper()
+
+
+def _clave(x):
+    """Nombre de empresa para comparar: 'CAMPO FE S.A' y 'CAMPOFE SA' -> 'CAMPOFESA'."""
+    return re.sub(r'[^A-Z0-9]', '', _up(x).replace('Á','A').replace('É','E').replace('Í','I').replace('Ó','O').replace('Ú','U').replace('Ñ','N'))
+
+
+def _campana_de(fecha):
+    """Campaña julio-junio de una fecha: 2026-12-18 -> '26-27'."""
+    if not hasattr(fecha, 'year'):
+        return ''
+    a = fecha.year if fecha.month >= 7 else fecha.year - 1
+    return f'{a % 100:02d}-{(a + 1) % 100:02d}'
+
+
+def _num_factura(x):
+    s = str(x or '').strip()
+    m = NUM.search(s)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r'\d+(\.0)?', s):
+        return '001-' + str(int(float(s))).zfill(7)
+    return ''
+
+
+def leer_rucs(wb):
+    """Razón social (en mayúsculas) -> RUC, de la lista EMPRESA / RUC de la hoja CONFIG."""
+    rucs, cols = {}, None
+    for row in wb['CONFIG'].iter_rows(values_only=True):
+        celdas = [_up(x) for x in row[:4]]
+        if cols is None:
+            if 'EMPRESA' in celdas and 'RUC' in celdas:
+                cols = (celdas.index('EMPRESA'), celdas.index('RUC'))
+            continue
+        if len(row) > max(cols) and row[cols[0]] and row[cols[1]]:
+            rucs[_clave(row[cols[0]])] = str(row[cols[1]]).strip()
+    return rucs
+
+
+def leer_facturacion(xls, hoja='FACTURACION', rucs=None):
+    """{('FC'|'NC', numero): {...}} de la campaña, desde la hoja FACTURACION (o MANUALES)."""
+    wb = xls if hasattr(xls, 'sheetnames') else openpyxl.load_workbook(xls, read_only=True, data_only=True)
+    ws = wb[hoja]
     cols = None
     out = {}
     for row in ws.iter_rows(values_only=True):
@@ -81,19 +124,51 @@ def leer_facturacion(xls):
                 cols = {k: celdas.index(k) for k in ('CAMPAÑA', 'FECHA', 'N° FACTURA', 'TOTAL USD', 'DESTINATARIO', 'RUC', 'OBSERVACIONES') if k in celdas}
             continue
         g = lambda k: row[cols[k]] if k in cols and cols[k] < len(row) else None
-        if str(g('CAMPAÑA') or '').strip() != CAMPANA or not g('N° FACTURA'):
+        if not g('N° FACTURA'):
+            continue
+        camp = str(g('CAMPAÑA') or '').strip() or _campana_de(g('FECHA'))   # en MANUALES la campaña puede ir vacía
+        if camp != CAMPANA:
             continue
         obs = str(g('OBSERVACIONES') or '').upper()
         tipo = 'NC' if 'CREDITO' in obs or 'CRÉDITO' in obs else 'FC'
         fecha = g('FECHA')
         out[(tipo, str(g('N° FACTURA')).strip())] = {
-            'ruc': str(g('RUC') or '').strip(), 'razon_social': str(g('DESTINATARIO') or '').strip(),
+            'ruc': str(g('RUC') or '').strip() or (rucs or {}).get(_clave(g('DESTINATARIO')), ''),
+            'razon_social': str(g('DESTINATARIO') or '').strip(),
             'fecha': fecha.strftime('%Y-%m-%d') if hasattr(fecha, 'strftime') else None,
             'monto': float(g('TOTAL USD')) if isinstance(g('TOTAL USD'), (int, float)) else None,
             'anulada': 'ANULAD' in obs,
         }
     if cols is None:
-        raise RuntimeError('No se encontró el encabezado de la hoja FACTURACION')
+        raise RuntimeError(f'No se encontró el encabezado de la hoja {hoja}')
+    return out
+
+
+def facturas_de_ventas(xls, rucs):
+    """{('FC', numero): {...}} de la hoja VENTAS de VENTAS_2627: suma de las líneas de cada N° de factura."""
+    wb = openpyxl.load_workbook(xls, read_only=True, data_only=True)
+    cols, out = None, {}
+    for row in wb['VENTAS'].iter_rows(values_only=True):
+        celdas = [_up(x) for x in row[:40]]
+        if cols is None:
+            if 'FACTURA N°' in celdas and 'CLIENTE' in celdas and 'TOTAL C/IVA' in celdas:
+                cols = {k: celdas.index(k) for k in ('CAMPAÑA', 'FECHA', 'FECHA FACT', 'FACTURA N°', 'CLIENTE', 'TOTAL C/IVA') if k in celdas}
+            continue
+        g = lambda k: row[cols[k]] if k in cols and cols[k] < len(row) else None
+        numero = _num_factura(g('FACTURA N°'))
+        if not numero or str(g('CAMPAÑA') or '').strip() != CAMPANA:
+            continue
+        cli = str(g('CLIENTE') or '').strip()
+        fecha = g('FECHA FACT') if hasattr(g('FECHA FACT'), 'strftime') else g('FECHA')
+        d = out.setdefault(('FC', numero), {'ruc': rucs.get(_clave(cli), ''), 'razon_social': cli,
+                                              'fecha': fecha.strftime('%Y-%m-%d') if hasattr(fecha, 'strftime') else None,
+                                              'monto': 0.0, 'anulada': False})
+        if isinstance(g('TOTAL C/IVA'), (int, float)):
+            d['monto'] += float(g('TOTAL C/IVA'))
+    if cols is None:
+        raise RuntimeError('No se encontró el encabezado de la hoja VENTAS')
+    for d in out.values():
+        d['monto'] = round(d['monto'], 2)
     return out
 
 
@@ -200,8 +275,26 @@ def main():
         print('::warning::Faltan secretos (ONEDRIVE_FACTURAS / ONEDRIVE_FACTURACION / LS_ADMIN_KEY): no se actualizan las facturas del portal.')
         return 0
     h = od_headers(onedrive_token())
-    datos = leer_facturacion(bajar_excel(facturacion, h))
+    wb_fh = openpyxl.load_workbook(bajar_excel(facturacion, h), read_only=True, data_only=True)
+    datos = leer_facturacion(wb_fh)
     print(f'FACTURACION HISTORICA {CAMPANA}: {len(datos)} comprobantes')
+    # Lo que todavía no está en la hoja FACTURACION (sin "Actualizar datos"): MANUALES y VENTAS_2627
+    try:
+        rucs = leer_rucs(wb_fh)
+        extra = {}
+        ventas = os.environ.get('ONEDRIVE_VENTAS_2627', '').strip()
+        if ventas:
+            extra.update(facturas_de_ventas(bajar_excel(ventas, h), rucs))
+        else:
+            print('::warning::Falta el secreto ONEDRIVE_VENTAS_2627: solo se usan las facturas de FACTURACION HISTORICA.')
+        if 'MANUALES' in wb_fh.sheetnames:
+            extra.update(leer_facturacion(wb_fh, 'MANUALES', rucs))
+        nuevas = {k: v for k, v in extra.items() if k not in datos}
+        datos.update(nuevas)
+        if nuevas:
+            print(f'Sin actualizar todavía en FACTURACION HISTORICA, tomadas de VENTAS/MANUALES: {", ".join(sorted(k[1] for k in nuevas))}')
+    except Exception as e:
+        print(f'::warning::No se pudieron leer VENTAS/MANUALES para completar facturas: {e}')
 
     raiz = od_hijos(f'{OD}/shares/{share_id(carpeta)}/driveitem/children?$top=500', h)
     try:
@@ -317,7 +410,7 @@ def main():
     except Exception:
         pass
     if sin_datos:
-        print('::warning::Sin datos en FACTURACION HISTORICA (no se publican todavía): ' + ', '.join(sin_datos))
+        print('::warning::Sin datos o sin RUC en FACTURACION HISTORICA / VENTAS (no se publican todavía; revisar N° de factura en VENTAS o RUC en CONFIG): ' + ', '.join(sin_datos))
     return 0
 
 

@@ -99,4 +99,5 @@ jobs:
         env:
           ONEDRIVE_FACTURAS: ${{ secrets.ONEDRIVE_FACTURAS }}
           ONEDRIVE_FACTURACION: ${{ secrets.ONEDRIVE_FACTURACION }}
+          ONEDRIVE_VENTAS_2627: ${{ secrets.ONEDRIVE_VENTAS_2627 }}
           LS_ADMIN_KEY: ${{ secrets.LS_ADMIN_KEY }}
