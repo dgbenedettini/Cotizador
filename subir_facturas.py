@@ -242,11 +242,9 @@ def armar_eras(datos_pdf, tipo_plantilla, plantilla, numero7):
     numero_pag = PdfReader(BytesIO(b.getvalue())).pages[0]
     out = PdfWriter()
     for pag in PdfReader(BytesIO(datos_pdf)).pages:
-        hoja = base()
+        hoja = out.add_page(base())      # pypdf 7: la hoja tiene que estar en el writer antes de combinarla
         hoja.merge_page(numero_pag)
-        pag.add_transformation(Transformation().translate(0, DY_ERAS))
-        hoja.merge_page(pag)
-        out.add_page(hoja)
+        hoja.merge_transformed_page(pag, Transformation().translate(0, DY_ERAS))
     o = BytesIO(); out.write(o)
     return o.getvalue()
 
@@ -330,7 +328,7 @@ def main():
             continue
         d = datos.get(('FC', numero))
         if not d or not d['ruc']:
-            sin_datos.append(f['name']); continue
+            sin_datos.append(f['name'] + (f' (cliente {d["razon_social"]} sin RUC en CONFIG)' if d else ' (el N° no está en VENTAS ni en FACTURACION)')); continue
         if d['anulada']:
             eras_ok.add(numero); continue
         eras_ok.add(numero)
@@ -371,7 +369,7 @@ def main():
             continue
         d = datos.get((tipo, numero))
         if not d or not d['ruc']:
-            sin_datos.append(f['name']); continue
+            sin_datos.append(f['name'] + (f' (cliente {d["razon_social"]} sin RUC en CONFIG)' if d else ' (el N° no está en VENTAS ni en FACTURACION)')); continue
         if d['anulada']:
             continue
         vistos.add((tipo, numero))
