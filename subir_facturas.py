@@ -7,7 +7,7 @@ Sube al portal de clientes (Supabase) los PDF de las facturas de la campaña 26-
 - No sube las ANULADAS. Las notas de crédito se muestran junto a la factura que corrigen
   (la factura se toma del nombre del archivo: "001-0000076 NOTA DE CREDITO - FC 001-0000710.pdf").
 - Solo sube lo nuevo o lo que cambió en OneDrive; si un archivo desaparece o pasa a ANULADA, lo quita.
-- Facturas de ERAS: si en la carpeta está "Factura_A_00000xxx.pdf" (el PDF que imprime ERAS, solo los datos),
+- Facturas de ERAS: si en la carpeta está "Factura A 00000xxx.pdf" (o con guiones bajos) (el PDF que imprime ERAS, solo los datos),
   se arma la factura completa sobre la hoja en blanco del talonario que corresponde a ese número
   (carpeta PLANTILLAS de OneDrive -> tabla privada plantillas_factura de Supabase) y se publica esa en lugar
   del escaneo. Si ningún talonario cubre el número, se usa el escaneo y queda un aviso.
@@ -97,7 +97,7 @@ def leer_facturacion(xls):
     return out
 
 
-ERAS = re.compile(r'^FACTURA_A_0*(\d+)\.PDF$')
+ERAS = re.compile(r'^FACTURA[\s_-]*A[\s_-]*0*(\d+)\.PDF$')   # 'Factura A 00000783.pdf' o 'Factura_A_00000783.pdf'
 DY_ERAS = 6.0          # ajuste vertical del PDF de ERAS sobre la hoja (puntos), calibrado con la factura 778
 
 
@@ -269,6 +269,9 @@ def main():
             continue
         it = interpretar(f['name'])
         if not it:
+            up_ = f['name'].upper()
+            if up_.endswith('.PDF') and 'ANULAD' not in up_:
+                print(f'::warning::{f["name"]}: no entiendo el nombre (no se publica). Debe ser "001-0000xxx.pdf" o "Factura A 00000xxx.pdf".')
             continue
         tipo, numero, ref = it
         if tipo == 'FC' and numero in eras_ok:
